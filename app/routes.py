@@ -1058,6 +1058,33 @@ def delete_member(member_id: int):
     )
 
 
+@main_bp.post("/members/<int:member_id>/calling-override")
+@login_required
+def set_calling_override(member_id: int):
+    member = Member.query.get_or_404(member_id)
+    member.calling_override = _parse_calling_submission(request.form.get("calling_override"))
+    db.session.commit()
+    flash(f"Calling override saved for {member.full_name}.", "success")
+    return redirect(
+        url_for(
+            "main.members",
+            q=request.form.get("q") or "",
+            regular=request.form.get("regular") or "",
+        )
+    )
+
+
+@main_bp.get("/admin/member-sync")
+@login_required
+def member_sync_status():
+    if getattr(current_user, "role", None) != "admin":
+        flash("Only admins can view the LCR sync.", "danger")
+        return redirect(url_for("main.dashboard"))
+    from .member_sync import last_member_sync
+
+    return render_template("admin/member_sync.html", sync=last_member_sync(), title="LCR member sync")
+
+
 @main_bp.post("/members/<int:member_id>/regular-attendee")
 @login_required
 def set_member_regular_attendee(member_id: int):

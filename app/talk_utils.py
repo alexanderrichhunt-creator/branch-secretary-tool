@@ -127,7 +127,7 @@ def last_talk_summary(recency: dict | None) -> str:
 def build_speaker_pool(*, regular_only: bool = True) -> list[dict]:
     """Regular attendees with talk recency, best scheduling candidates first."""
     recency = member_talk_recency()
-    query = Member.query
+    query = Member.query.filter(Member.is_active.is_(True))
     if regular_only:
         query = query.filter(Member.is_regular_attendee.is_(True))
     members = query.order_by(Member.full_name.asc()).all()
@@ -195,7 +195,7 @@ def members_for_talk_select() -> tuple[list[dict], list[Member]]:
     """Speaker pool rows first, then members not marked as regular attendees."""
     pool = build_speaker_pool(regular_only=True)
     others = (
-        Member.query.filter(Member.is_regular_attendee.is_(False))
+        Member.query.filter(Member.is_regular_attendee.is_(False), Member.is_active.is_(True))
         .order_by(Member.full_name.asc())
         .all()
     )
@@ -225,6 +225,7 @@ def build_member_select_options() -> list[dict]:
                 "name": member_display_label(row["member"]),
                 "group": "pool",
                 "hint": row.get("last_talk_summary") or "",
+                "calling": row["member"].display_calling(),
             }
         )
     for member in others:
@@ -234,6 +235,7 @@ def build_member_select_options() -> list[dict]:
                 "name": member_display_label(member),
                 "group": "other",
                 "hint": "",
+                "calling": member.display_calling(),
             }
         )
     return options
@@ -246,6 +248,7 @@ def build_all_member_filter_options() -> list[dict]:
             "name": member_display_label(member),
             "group": "other",
             "hint": "",
+            "calling": member.display_calling(),
         }
         for member in Member.query.order_by(Member.full_name.asc()).all()
     ]

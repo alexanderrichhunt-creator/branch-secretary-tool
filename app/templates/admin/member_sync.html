@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">LCR member sync</h1>
+    <p class="page-subtitle">The last time a directory export was applied. The sync itself is sent by the bot to the member-sync endpoint.</p>
+  </div>
+  <div class="page-actions">
+    <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('main.members') }}">Members</a>
+  </div>
+</div>
+
+<div class="panel">
+  <div class="panel-body">
+    {% if not sync %}
+      <p class="mb-0">No sync has been applied yet.</p>
+    {% else %}
+      <p class="fw-semibold mb-2">Last sync: {{ sync.synced_at }} UTC</p>
+      <ul class="mb-3">
+        <li>Added: {{ sync.counts.get("added", 0) }}</li>
+        <li>Updated: {{ sync.counts.get("updated", 0) }}</li>
+        <li>Inactivated: {{ sync.counts.get("inactivated", 0) }}</li>
+        <li>Calling changes: {{ sync.counts.get("calling_changes", 0) }}</li>
+        <li>Unchanged: {{ sync.counts.get("unchanged", 0) }}</li>
+      </ul>
+      {% if sync.changes %}
+        <div class="table-responsive">
+          <table class="table table-sm align-middle mb-0">
+            <thead>
+              <tr>
+                <th>Change</th>
+                <th>Name</th>
+                <th>Detail</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for change in sync.changes %}
+                <tr>
+                  <td class="text-nowrap">{{ change.action }}</td>
+                  <td>{{ change.name }}</td>
+                  <td class="small">
+                    {% if change.fields %}{{ change.fields | join(", ") }}{% endif %}
+                    {% if change.calling_changes %}
+                      {{ change.calling_changes.before | join("; ") or "none" }}
+                      →
+                      {{ change.calling_changes.after | join("; ") or "none" }}
+                    {% elif change.callings and change.action == "added" %}
+                      {{ change.callings | join("; ") }}
+                    {% endif %}
+                  </td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% endif %}
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

@@ -240,6 +240,7 @@ def _apply_schema_patches():
             conn.execute(
                 text("ALTER TABLE suggested_talk ADD COLUMN IF NOT EXISTS calling VARCHAR(256)")
             )
+            _postgres_patch_member_lcr(conn)
         elif dialect == "sqlite":
             _sqlite_patch_talk_interview_schema(conn, engine, inspect)
             _sqlite_patch_event_schema(conn, engine, inspect)
@@ -347,6 +348,43 @@ def _sqlite_patch_bulletin_defaults_schema(conn, engine, sa_inspect):
             conn.execute(text(f"ALTER TABLE bulletin_defaults ADD COLUMN {col} VARCHAR(256) DEFAULT ''"))
 
 
+def _postgres_patch_member_lcr(conn) -> None:
+    from sqlalchemy import text
+
+    for statement in (
+        "ALTER TABLE member ADD COLUMN IF NOT EXISTS lcr_id VARCHAR(64)",
+        "ALTER TABLE member ADD COLUMN IF NOT EXISTS preferred_name VARCHAR(256)",
+        "ALTER TABLE member ADD COLUMN IF NOT EXISTS household VARCHAR(256)",
+        "ALTER TABLE member ADD COLUMN IF NOT EXISTS phone VARCHAR(64)",
+        "ALTER TABLE member ADD COLUMN IF NOT EXISTS email VARCHAR(320)",
+        "ALTER TABLE member ADD COLUMN IF NOT EXISTS calling_override VARCHAR(512)",
+        "ALTER TABLE member ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE",
+        "ALTER TABLE member ADD COLUMN IF NOT EXISTS lcr_managed BOOLEAN NOT NULL DEFAULT FALSE",
+        "CREATE UNIQUE INDEX IF NOT EXISTS ix_member_lcr_id ON member (lcr_id)",
+    ):
+        conn.execute(text(statement))
+
+
+def _sqlite_add_member_lcr_columns(conn, sa_inspect, engine) -> None:
+    from sqlalchemy import text
+
+    cols = {c["name"] for c in sa_inspect(engine).get_columns("member")}
+    additions = (
+        ("lcr_id", "VARCHAR(64)"),
+        ("preferred_name", "VARCHAR(256)"),
+        ("household", "VARCHAR(256)"),
+        ("phone", "VARCHAR(64)"),
+        ("email", "VARCHAR(320)"),
+        ("calling_override", "VARCHAR(512)"),
+        ("is_active", "BOOLEAN NOT NULL DEFAULT 1"),
+        ("lcr_managed", "BOOLEAN NOT NULL DEFAULT 0"),
+    )
+    for name, ddl in additions:
+        if name not in cols:
+            conn.execute(text(f"ALTER TABLE member ADD COLUMN {name} {ddl}"))
+    conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_member_lcr_id ON member (lcr_id)"))
+
+
 def _sqlite_patch_member_schema(conn, engine, sa_inspect):
     from sqlalchemy import text
 
@@ -358,6 +396,7 @@ def _sqlite_patch_member_schema(conn, engine, sa_inspect):
         conn.execute(
             text("ALTER TABLE member ADD COLUMN is_regular_attendee BOOLEAN NOT NULL DEFAULT 0")
         )
+    _sqlite_add_member_lcr_columns(conn, sa_inspect, engine)
 
 
 def _sqlite_patch_suggested_talk_schema(conn, engine, sa_inspect):

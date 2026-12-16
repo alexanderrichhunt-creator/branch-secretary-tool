@@ -17,6 +17,7 @@ from sqlalchemy.pool import NullPool
 _MODEL_TABLES = (
     "User",
     "Member",
+    "MemberCalling",
     "CleaningAssignment",
     "Talk",
     "SuggestedTalk",

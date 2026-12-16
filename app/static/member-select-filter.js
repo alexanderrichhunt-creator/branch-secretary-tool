@@ -149,10 +149,27 @@
     // Show current speaker name when opening edit forms, etc.
     syncFilterFromSelect();
 
+    function callingInputFor(selectEl) {
+      const slot = selectEl.closest(".cal-speaker-slot")
+        || selectEl.closest(".talk-assigned-fields")
+        || selectEl.closest("form");
+      return slot ? slot.querySelector("[data-calling-filter]") : null;
+    }
+
+    function fillCalling(selectEl, memberId) {
+      const input = callingInputFor(selectEl);
+      if (!input) return;
+      const opt = options.find(function (item) {
+        return String(item.id) === String(memberId);
+      });
+      input.value = opt && opt.calling ? opt.calling : "";
+    }
+
     function chooseOption(opt) {
       selectEl.value = String(opt.id);
       filterInput.value = opt.name;
       hideResults(resultsEl);
+      fillCalling(selectEl, opt.id);
       selectEl.dispatchEvent(new Event("change", { bubbles: true }));
     }
 
@@ -185,6 +202,9 @@
             '<div class="fw-semibold">' +
             escapeHtml(opt.name) +
             "</div>" +
+            (opt.calling
+              ? '<div class="small text-muted">' + escapeHtml(opt.calling) + "</div>"
+              : "") +
             (opt.hint
               ? '<div class="small text-muted">' + escapeHtml(opt.hint) + "</div>"
               : "") +
@@ -235,6 +255,7 @@
       }
       const name = nameForMemberId(options, selectEl.value) || selectedOptionName(selectEl);
       if (name) filterInput.value = name;
+      fillCalling(selectEl, selectEl.value);
     });
 
     filterInput._memberFilterReset = function () {

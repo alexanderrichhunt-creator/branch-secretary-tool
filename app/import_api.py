@@ -10,6 +10,7 @@ import hmac
 
 from flask import Blueprint, current_app, jsonify, request
 
+from .member_sync import sync_members
 from .source_copy import ImportRejected, disable_data_import, import_table_json
 from .stream import _extract_stream_api_key
 
@@ -65,3 +66,30 @@ def admin_import():
         current_app.logger.error("JSON import failed (%s).", type(exc).__name__)
         return jsonify({"error": "import_failed"}), 400
     return jsonify(result)
+
+
+@import_bp.post("/api/admin/member-sync")
+def admin_member_sync():
+    denied = _import_auth_error()
+    if denied is not None:
+        return denied
+    if request.content_length is not None and request.content_length > _MAX_BODY_BYTES:
+        return jsonify({"error": "payload_too_large"}), 413
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or not isinstance(body.get("members"), list):
+        return jsonify({"error": "invalid_payload"}), 400
+    try:
+        result = sync_members(body["members"], dry_run=body.get("dry_run") is True)
+    except ImportRejected as rejected:
+        return jsonify({"error": rejected.error}), rejected.status
+    except Exception as exc:
+        db_rollback()
+        current_app.logger.error("Member sync failed (%s).", type(exc).__name__)
+        return jsonify({"error": "sync_failed"}), 400
+    return jsonify(result)
+
+
+def db_rollback() -> None:
+    from . import db
+
+    db.session.rollback()
