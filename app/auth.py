@@ -121,24 +121,11 @@ def forgot_password_post():
         return redirect(url_for("auth.forgot_password"))
 
     user = User.query.filter_by(email=email).first()
-    if user:
+    if user and _password_reset_email_configured():
         token = _make_reset_token(user.id)
         reset_url = url_for("auth.reset_password", token=token, _external=True)
-        if _password_reset_email_configured():
-            if _send_password_reset_email(user.email, reset_url):
-                flash("If an account exists for that email, reset instructions were sent.", "success")
-            else:
-                flash(
-                    "We could not send email right now. Ask an administrator to set a new password for you.",
-                    "warning",
-                )
-        else:
-            flash(
-                "Email reset is not configured for this site. Ask an administrator to set a new password for you.",
-                "info",
-            )
-    else:
-        flash("If an account exists for that email, reset instructions were sent.", "success")
+        _send_password_reset_email(user.email, reset_url)
+    flash("If an account exists for that email, reset instructions were sent.", "success")
 
     return redirect(url_for("auth.login"))
 
@@ -197,8 +184,8 @@ def create_user_post():
     email = (request.form.get("email") or "").lower().strip()
     password = request.form.get("password") or ""
 
-    if not email or not password:
-        flash("Email and password are required.", "danger")
+    if not email or len(password) < 8:
+        flash("Email is required, and the password must be at least 8 characters.", "danger")
         return redirect(url_for("auth.create_user"))
 
     existing = User.query.filter_by(email=email).first()
