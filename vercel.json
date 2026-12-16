@@ -3,7 +3,7 @@
   "functions": {
     "wsgi.py": {
       "maxDuration": 60,
-      "includeFiles": "{data/**,app/templates/**,app/static/**,app/pwa_assets/**}"
+      "includeFiles": "{run.py,app/**,data/**}"
     }
   }
 }

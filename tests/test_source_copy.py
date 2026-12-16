@@ -183,7 +183,31 @@ class SourceCopyTests(unittest.TestCase):
 
         app = create_app()
         self.assertTrue(app.config["EPHEMERAL_DATABASE"])
-        response = app.test_client().get("/auth/login")
-        self.assertEqual(response.status_code, 503)
-        self.assertNotIn(b"Traceback", response.data)
-        self.assertNotIn(b"dev-secret-key", response.data)
+        response = app.test_client().get("/")
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("/auth/login", response.headers["Location"])
+        login = app.test_client().get("/auth/login")
+        self.assertEqual(login.status_code, 200)
+        self.assertIn(b"Sign in", login.data)
+        self.assertNotIn(b"Traceback", login.data)
+        self.assertNotIn(b"dev-secret-key", login.data)
+
+    def test_unreachable_database_still_sends_visitors_to_sign_in(self):
+        os.environ["DATABASE_URL"] = "postgresql+psycopg://branch:branch@127.0.0.1:1/none"
+        os.environ.pop("SOURCE_DATABASE_URL", None)
+        os.environ["SECRET_KEY"] = "test-secret"
+        os.environ["CURSOR_APP_ID"] = "test-app"
+        os.environ.pop("INIT_ADMIN_EMAIL", None)
+        os.environ.pop("INIT_ADMIN_PASSWORD", None)
+        from app import create_app
+
+        app = create_app()
+        self.assertTrue(app.config["DATABASE_UNAVAILABLE"])
+        response = app.test_client().get("/")
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("/auth/login", response.headers["Location"])
+        login = app.test_client().get("/auth/login")
+        self.assertEqual(login.status_code, 200)
+        self.assertIn(b"Sign in", login.data)
+        self.assertNotIn(b"Traceback", login.data)
+        self.assertNotIn(b"127.0.0.1", login.data)

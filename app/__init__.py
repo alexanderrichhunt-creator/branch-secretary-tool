@@ -2,7 +2,7 @@ import os
 from datetime import date, datetime, timezone
 
 from dotenv import load_dotenv
-from flask import Flask
+from flask import Flask, redirect
 from flask_login import LoginManager
 from flask_sqlalchemy import SQLAlchemy
 
@@ -65,27 +65,36 @@ def create_app():
     app.register_blueprint(stream_bp)
     app.register_blueprint(pwa_bp)
 
+    app.config["DATABASE_UNAVAILABLE"] = False
     with app.app_context():
-        db.create_all()
-        _apply_schema_patches()
-        if not configured_secret:
-            _persist_secret_key(app)
-        # Copying an empty or unreachable source must not create a local admin.
-        # That account would make the database look occupied and block a later copy.
-        from .source_copy import copy_source_if_needed
+        try:
+            db.create_all()
+            _apply_schema_patches()
+            if not configured_secret:
+                _persist_secret_key(app)
+            # Copying an empty or unreachable source must not create a local admin.
+            # That account would make the database look occupied and block a later copy.
+            from .source_copy import copy_source_if_needed
 
-        copy_status = copy_source_if_needed(app)
-        if copy_status not in ("busy", "failed"):
-            _maybe_init_admin()
-
-    if ephemeral:
-
-        @app.before_request
-        def _reject_ephemeral_database():
-            return (
-                "This app's database is not configured. It needs the Postgres database from its hosting setup.",
-                503,
+            copy_status = copy_source_if_needed(app)
+            if copy_status not in ("busy", "failed"):
+                _maybe_init_admin()
+        except Exception as exc:
+            # Startup has to finish even when the database is down or the disk is
+            # read-only, so a signed-out visitor still reaches the sign-in page.
+            app.config["DATABASE_UNAVAILABLE"] = True
+            app.logger.error(
+                "Database setup failed (%s). The sign-in page still loads.",
+                type(exc).__name__,
             )
+            db.session.rollback()
+
+    from sqlalchemy.exc import SQLAlchemyError
+
+    @app.errorhandler(SQLAlchemyError)
+    def _database_request_failed(exc):
+        app.logger.error("Database request failed (%s).", type(exc).__name__)
+        return redirect("/auth/login")
 
     app.jinja_env.globals["now"] = lambda: datetime.now(tz=timezone.utc)
     app.jinja_env.globals["member_label"] = _member_label
