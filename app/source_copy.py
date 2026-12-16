@@ -8,8 +8,9 @@ the new database has no users yet. The connection string is never logged.
 from __future__ import annotations
 
 import os
+from datetime import date, datetime
 
-from sqlalchemy import create_engine, insert, inspect, select, text
+from sqlalchemy import Boolean, Date, DateTime, Integer, create_engine, insert, inspect, select, text
 from sqlalchemy.pool import NullPool
 
 # Parents first. cleaning_assignee references cleaning weeks and members.
@@ -27,6 +28,9 @@ _MODEL_TABLES = (
 )
 
 _COPY_LOCK_KEY = 87234101
+_IMPORT_LOCK_KEY = 87234102
+_IMPORT_DISABLED_KEY = "data_import_disabled"
+_MAX_IMPORT_ROWS = 100_000
 
 
 def normalize_database_url(url: str) -> str:
@@ -182,3 +186,144 @@ def _copy_tables(source_url: str) -> str:
                 return "copied" if copied_any else "empty"
     finally:
         source_engine.dispose()
+
+
+class ImportRejected(Exception):
+    def __init__(self, error: str, status: int):
+        self.error = error
+        self.status = status
+
+
+def _allowed_tables():
+    return {table.name: table for table in _tables()}
+
+
+def _coerce_value(column, value):
+    if value is None:
+        return None
+    if isinstance(column.type, Boolean):
+        if isinstance(value, str):
+            return value.strip().lower() in {"1", "true", "t", "yes"}
+        return bool(value)
+    if isinstance(column.type, DateTime):
+        if isinstance(value, str):
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            if parsed.tzinfo is not None:
+                parsed = parsed.replace(tzinfo=None)
+            return parsed
+        return value
+    if isinstance(column.type, Date):
+        if isinstance(value, str):
+            return date.fromisoformat(value[:10])
+        return value
+    if isinstance(column.type, Integer) and isinstance(value, str):
+        return int(value)
+    return value
+
+
+def _mark_import_disabled(conn) -> None:
+    if conn.dialect.name == "postgresql":
+        statement = text(
+            "INSERT INTO app_setting (key, value) VALUES (:key, '1') "
+            "ON CONFLICT (key) DO UPDATE SET value = '1'"
+        )
+    else:
+        statement = text(
+            "INSERT INTO app_setting (key, value) VALUES (:key, '1') "
+            "ON CONFLICT(key) DO UPDATE SET value = '1'"
+        )
+    conn.execute(statement, {"key": _IMPORT_DISABLED_KEY})
+
+
+def _import_is_disabled(conn) -> bool:
+    value = conn.execute(
+        text("SELECT value FROM app_setting WHERE key = :key"),
+        {"key": _IMPORT_DISABLED_KEY},
+    ).scalar()
+    return str(value or "").strip() == "1"
+
+
+def import_table_json(payload: dict, *, force: bool = False, disable_after: bool = False) -> dict:
+    """Load whitelisted table rows from JSON inside one transaction.
+
+    Refuses when any of those tables already has rows unless ``force`` replaces
+    the tables named in the payload. Does not log row contents.
+    """
+    from . import db
+
+    if not isinstance(payload, dict):
+        raise ImportRejected("invalid_payload", 400)
+    tables_by_name = _allowed_tables()
+    unknown = sorted(set(payload) - set(tables_by_name))
+    if unknown:
+        raise ImportRejected("unknown_table", 400)
+    prepared: dict[str, list] = {}
+    for name, rows in payload.items():
+        if not isinstance(rows, list):
+            raise ImportRejected("invalid_payload", 400)
+        if len(rows) > _MAX_IMPORT_ROWS:
+            raise ImportRejected("too_many_rows", 400)
+        table = tables_by_name[name]
+        coerced_rows = []
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ImportRejected("invalid_payload", 400)
+            coerced = {}
+            for key, value in row.items():
+                column = table.c.get(key)
+                if column is None:
+                    continue
+                try:
+                    coerced[key] = _coerce_value(column, value)
+                except (TypeError, ValueError):
+                    raise ImportRejected("invalid_value", 400) from None
+            coerced_rows.append(_row_payload(table, coerced))
+        prepared[name] = coerced_rows
+
+    ordered = [table for table in _tables() if table.name in prepared]
+    with db.engine.begin() as conn:
+        if conn.dialect.name == "postgresql":
+            locked = conn.execute(
+                text("SELECT pg_try_advisory_xact_lock(:key)"),
+                {"key": _IMPORT_LOCK_KEY},
+            ).scalar()
+            if not locked:
+                raise ImportRejected("busy", 409)
+        if _import_is_disabled(conn):
+            raise ImportRejected("import_disabled", 403)
+        quote = conn.dialect.identifier_preparer.quote
+        occupied = False
+        for table in _tables():
+            quoted = quote(table.name)
+            count = conn.execute(text(f"SELECT COUNT(*) FROM {quoted}")).scalar() or 0
+            if count:
+                occupied = True
+                break
+        if occupied and not force:
+            raise ImportRejected("target_has_data", 409)
+        if force:
+            for table in reversed(ordered):
+                quoted = quote(table.name)
+                conn.execute(text(f"DELETE FROM {quoted}"))
+        imported = {}
+        for table in ordered:
+            rows = prepared[table.name]
+            imported[table.name] = len(rows)
+            if rows:
+                conn.execute(insert(table), rows)
+        if conn.dialect.name == "postgresql":
+            _reset_postgres_sequences(conn, ordered)
+        disabled = False
+        if disable_after:
+            _mark_import_disabled(conn)
+            disabled = True
+        return {"ok": True, "imported": imported, "disabled": disabled}
+
+
+def disable_data_import() -> None:
+    from . import db
+
+    with db.engine.begin() as conn:
+        if _import_is_disabled(conn):
+            raise ImportRejected("import_disabled", 403)
+        _mark_import_disabled(conn)
