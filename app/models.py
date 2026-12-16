@@ -19,6 +19,15 @@ class User(db.Model, UserMixin):
         return check_password_hash(self.password_hash, password)
 
 
+class AppSetting(db.Model):
+    """Server-side settings. Holds the session key when SECRET_KEY is not set."""
+
+    __tablename__ = "app_setting"
+
+    key = db.Column(db.String(64), primary_key=True)
+    value = db.Column(db.Text, nullable=False)
+
+
 @login_manager.user_loader
 def load_user(user_id: str):
     return User.query.get(int(user_id))

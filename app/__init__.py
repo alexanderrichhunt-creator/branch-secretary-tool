@@ -16,28 +16,40 @@ def create_app():
     load_dotenv()
 
     app = Flask(__name__)
-    app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "dev-secret-key")
+    # Render sets SECRET_KEY. Grok Build does not: a key is stored in the database
+    # after startup so sessions survive a restart. This placeholder is replaced then.
+    configured_secret = (os.environ.get("SECRET_KEY") or "").strip()
+    app.config["SECRET_KEY"] = configured_secret or "dev-secret-key"
+    app.config["SECRET_KEY_FROM_ENV"] = bool(configured_secret)
     # Machine key for OBS / stream controller (optional). When unset, /api/stream/* returns 503.
     app.config["STREAM_API_KEY"] = (os.environ.get("STREAM_API_KEY") or "").strip()
-    database_url = os.environ.get("DATABASE_URL", "sqlite:///data.db")
-    # Render/Neon commonly provide "postgres://" or "postgresql://".
-    # SQLAlchemy defaults those to the psycopg2 driver, but this project uses psycopg (v3).
-    if database_url.startswith("postgres://"):
-        database_url = "postgresql+psycopg://" + database_url[len("postgres://") :]
-    elif database_url.startswith("postgresql://"):
-        database_url = "postgresql+psycopg://" + database_url[len("postgresql://") :]
+    database_url, ephemeral = _select_database_url()
+    app.config["EPHEMERAL_DATABASE"] = ephemeral
 
     app.config["SQLALCHEMY_DATABASE_URI"] = database_url
     app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
     # Render/Neon/cloud Postgres close idle connections. Without these options the
     # first request after idle often gets a 500 (stale SSL socket); refresh works.
+    # A published app uses a short-lived connection per checkout so idle instances
+    # do not hold a pool of database sessions.
     if database_url.startswith("postgresql"):
-        app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {
-            "pool_pre_ping": True,  # discard dead connections before use
-            "pool_recycle": 280,  # recycle before typical idle timeouts (~5 min)
-            "pool_size": 5,
-            "max_overflow": 5,
-        }
+        if (os.environ.get("CURSOR_APP_ID") or "").strip():
+            from sqlalchemy.pool import NullPool
+
+            app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {
+                "pool_pre_ping": True,
+                "poolclass": NullPool,
+            }
+        else:
+            app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {
+                "pool_pre_ping": True,  # discard dead connections before use
+                "pool_recycle": 280,  # recycle before typical idle timeouts (~5 min)
+                "pool_size": 5,
+                "max_overflow": 5,
+            }
+    if (os.environ.get("CURSOR_APP_ID") or "").strip():
+        app.config["SESSION_COOKIE_SECURE"] = True
+        app.config["PREFERRED_URL_SCHEME"] = "https"
 
     db.init_app(app)
     login_manager.init_app(app)
@@ -56,7 +68,24 @@ def create_app():
     with app.app_context():
         db.create_all()
         _apply_schema_patches()
-        _maybe_init_admin()
+        if not configured_secret:
+            _persist_secret_key(app)
+        # Copying an empty or unreachable source must not create a local admin.
+        # That account would make the database look occupied and block a later copy.
+        from .source_copy import copy_source_if_needed
+
+        copy_status = copy_source_if_needed(app)
+        if copy_status not in ("busy", "failed"):
+            _maybe_init_admin()
+
+    if ephemeral:
+
+        @app.before_request
+        def _reject_ephemeral_database():
+            return (
+                "This app's database is not configured. It needs the Postgres database from its hosting setup.",
+                503,
+            )
 
     app.jinja_env.globals["now"] = lambda: datetime.now(tz=timezone.utc)
     app.jinja_env.globals["member_label"] = _member_label
@@ -82,6 +111,44 @@ def create_app():
     app.jinja_env.globals["WEEKDAY_NAMES"] = WEEKDAY_NAMES
     app.jinja_env.globals["NTH_WEEKDAY_CHOICES"] = NTH_WEEKDAY_CHOICES
     return app
+
+
+def _select_database_url() -> tuple[str, bool]:
+    """Return (sqlalchemy url, ephemeral).
+
+    Render keeps using DATABASE_URL, including sqlite. A published app gets its
+    own Postgres URL from the host. If that URL is missing while the process is
+    only being imported for a build, use an in-memory database and refuse requests.
+    """
+    from .source_copy import normalize_database_url
+
+    configured = (os.environ.get("DATABASE_URL") or "").strip()
+    published = bool((os.environ.get("CURSOR_APP_ID") or "").strip())
+    if configured:
+        return normalize_database_url(configured), False
+    if published:
+        return "sqlite://", True
+    return "sqlite:///data.db", False
+
+
+def _persist_secret_key(app: Flask) -> None:
+    import secrets
+
+    from sqlalchemy.exc import IntegrityError
+
+    from .models import AppSetting
+
+    row = db.session.get(AppSetting, "secret_key")
+    if row is None:
+        row = AppSetting(key="secret_key", value=secrets.token_urlsafe(32))
+        db.session.add(row)
+        try:
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            row = db.session.get(AppSetting, "secret_key")
+    if row is not None and row.value:
+        app.config["SECRET_KEY"] = row.value
 
 
 def _apply_schema_patches():
