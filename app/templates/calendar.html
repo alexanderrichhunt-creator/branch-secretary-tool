@@ -13,7 +13,11 @@
   </div>
 </div>
 
-<div class="d-flex flex-wrap gap-2 mb-2 cal-legend" id="calFilters" role="group" aria-label="Show on calendar">
+<div class="cal-filter-wrap mb-3">
+  <button class="btn btn-outline-secondary btn-sm" type="button" id="calFilterToggle" aria-expanded="false" aria-controls="calFilterPanel">Show</button>
+  <span class="small muted ms-2" id="calFilterSummary">All types</span>
+  <div id="calFilterPanel" class="d-none mt-2">
+<div class="d-flex flex-wrap gap-2 cal-legend" id="calFilters" role="group" aria-label="Show on calendar">
   {% for key in ['talk', 'fast_testimony', 'primary_program', 'branch_conference', 'stake_conference', 'general_conference', 'suggested_talk', 'interview', 'general'] %}
     {% set meta = CALENDAR_ITEM_STYLES[key] %}
     <button class="badge cal-legend-item cal-filter-chip is-on" type="button" data-filter="{{ key }}" aria-pressed="true" style="--chip:{{ meta.color }}; background:{{ meta.color }};">{{ meta.label }}</button>
@@ -23,7 +27,9 @@
   {% endfor %}
   <button class="badge cal-legend-item cal-filter-chip is-on" type="button" data-filter="multiday" aria-pressed="true" style="--chip:#334155; background:#334155;">Multi-day</button>
 </div>
-<p class="small muted mb-3">Tap a type to hide it. Tap again to show it. This browser remembers your choices.</p>
+<p class="small muted mb-0 mt-2">Tap a type to hide it. Tap again to show it. This browser remembers your choices.</p>
+  </div>
+</div>
 
 <div class="row g-3 align-items-start">
   <div class="col-12">
@@ -604,8 +610,17 @@
       return true;
     }
 
+    const phoneQuery = window.matchMedia("(max-width: 767.98px)");
+    const phoneCalendar = phoneQuery.matches;
+    function calendarToolbar(isPhone) {
+      return {
+        left: "prev,next today",
+        center: "title",
+        right: isPhone ? "listMonth,dayGridMonth" : "dayGridMonth,timeGridWeek,timeGridDay,listMonth"
+      };
+    }
     const cal = new FullCalendar.Calendar(el, {
-      initialView: "dayGridMonth",
+      initialView: phoneCalendar ? "listMonth" : "dayGridMonth",
       height: "auto",
       selectable: false,
       navLinks: true,
@@ -627,11 +642,7 @@
       slotLabelFormat: calendarTimeFormat,
       listDayFormat: { weekday: "long", month: "long", day: "numeric" },
       listDaySideFormat: calendarTimeFormat,
-      headerToolbar: {
-        left: 'prev,next today',
-        center: 'title',
-        right: 'dayGridMonth,timeGridWeek,timeGridDay,listMonth'
-      },
+      headerToolbar: calendarToolbar(phoneCalendar),
       events: function (info, successCallback, failureCallback) {
         const url = "{{ url_for('main.api_events') }}?start=" + encodeURIComponent(info.startStr) + "&end=" + encodeURIComponent(info.endStr);
         fetch(url, { headers: { Accept: "application/json" } })
@@ -661,6 +672,11 @@
         eventModal.show();
       },
       eventDidMount: function(info) {
+        if (info.view.type && info.view.type.indexOf("list") === 0) {
+          const titleEl = info.el.querySelector(".fc-list-event-title a, .fc-list-event-title");
+          const full = info.event.extendedProps && info.event.extendedProps.fullTitle;
+          if (titleEl && full) titleEl.textContent = full;
+        }
         if (info.view.type === 'dayGridMonth' && info.event.extendedProps && info.event.extendedProps.multiDay) {
           softenMonthMultidayBar(info);
           markMonthMultidayDays(info);
@@ -695,6 +711,21 @@
     });
     cal.render();
     window.branchCalendar = cal;
+    function syncPhoneLayout(isPhone) {
+      const current = cal.view && cal.view.type;
+      if (isPhone && current !== "listMonth") {
+        cal.setOption("headerToolbar", calendarToolbar(true));
+        cal.changeView("listMonth");
+      } else if (!isPhone && current === "listMonth") {
+        cal.setOption("headerToolbar", calendarToolbar(false));
+        cal.changeView("dayGridMonth");
+      }
+    }
+    if (phoneQuery.addEventListener) {
+      phoneQuery.addEventListener("change", function (event) {
+        syncPhoneLayout(event.matches);
+      });
+    }
     function calendarAnchorDate() {
       // Prefer the visible month/week start, not grid padding from the previous month
       const view = cal.view;
@@ -740,6 +771,25 @@
     });
     syncPrintLink();
 
+    function updateFilterSummary() {
+      const summary = document.getElementById("calFilterSummary");
+      if (!summary) return;
+      const hiddenCount = hiddenFilters.size;
+      summary.textContent = hiddenCount
+        ? hiddenCount + (hiddenCount === 1 ? " type hidden" : " types hidden")
+        : "All types";
+    }
+    updateFilterSummary();
+    const filterToggle = document.getElementById("calFilterToggle");
+    const filterPanel = document.getElementById("calFilterPanel");
+    if (filterToggle && filterPanel) {
+      filterToggle.addEventListener("click", function () {
+        const open = filterPanel.classList.contains("d-none");
+        filterPanel.classList.toggle("d-none", !open);
+        filterToggle.setAttribute("aria-expanded", open ? "true" : "false");
+        filterToggle.textContent = open ? "Hide" : "Show";
+      });
+    }
     const filterBar = document.getElementById("calFilters");
     if (filterBar) {
       filterBar.addEventListener("click", function (event) {
@@ -752,6 +802,7 @@
           localStorage.setItem(FILTER_STORAGE_KEY, JSON.stringify(Array.from(hiddenFilters)));
         } catch (e) { /* ignore */ }
         applyFilterChips(hiddenFilters);
+        updateFilterSummary();
         cal.refetchEvents();
         syncPrintLink();
       });

@@ -9,6 +9,24 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}" />
   </head>
   <body>
+    {% set nav_sections = {
+      'main.dashboard': 'dashboard',
+      'main.speaker_pool': 'speaker_pool',
+      'main.calendar': 'calendar',
+      'main.calendar_print': 'calendar',
+      'main.talks': 'talks',
+      'main.edit_talk': 'talks',
+      'main.interviews': 'interviews',
+      'main.edit_interview': 'interviews',
+      'main.events': 'events',
+      'main.edit_event': 'events',
+      'main.cleaning': 'cleaning',
+      'main.cleaning_print': 'cleaning',
+      'main.members': 'members',
+      'main.bulletin_builder': 'bulletin',
+      'main.baptism_builder': 'baptism'
+    } %}
+    {% set current_section = nav_sections.get(request.endpoint, '') %}
     <nav class="navbar navbar-expand-lg navbar-light app-navbar border-bottom">
       <div class="container-fluid px-3 px-lg-4">
         <a class="navbar-brand fw-semibold" href="{{ url_for('main.dashboard') }}">Branch Secretary</a>
@@ -18,16 +36,16 @@
         <div class="collapse navbar-collapse" id="nav">
           {% if current_user.is_authenticated %}
           <ul class="navbar-nav me-auto mb-2 mb-lg-0">
-            <li class="nav-item"><a class="nav-link" href="{{ url_for('main.dashboard') }}">Dashboard</a></li>
-            <li class="nav-item"><a class="nav-link" href="{{ url_for('main.speaker_pool') }}">Speaker pool</a></li>
-            <li class="nav-item"><a class="nav-link" href="{{ url_for('main.calendar') }}">Calendar</a></li>
-            <li class="nav-item"><a class="nav-link" href="{{ url_for('main.talks') }}">Talks</a></li>
-            <li class="nav-item"><a class="nav-link" href="{{ url_for('main.interviews') }}">Interviews</a></li>
-            <li class="nav-item"><a class="nav-link" href="{{ url_for('main.events') }}">Events</a></li>
-            <li class="nav-item"><a class="nav-link" href="{{ url_for('main.cleaning') }}">Cleaning</a></li>
-            <li class="nav-item"><a class="nav-link" href="{{ url_for('main.members') }}">Members</a></li>
-            <li class="nav-item"><a class="nav-link" href="{{ url_for('main.bulletin_builder') }}">Bulletin</a></li>
-            <li class="nav-item"><a class="nav-link" href="{{ url_for('main.baptism_builder') }}">Baptism</a></li>
+            <li class="nav-item"><a class="nav-link{% if current_section == 'dashboard' %} is-current{% endif %}" href="{{ url_for('main.dashboard') }}" {% if current_section == 'dashboard' %}aria-current="page"{% endif %}>Dashboard</a></li>
+            <li class="nav-item"><a class="nav-link{% if current_section == 'speaker_pool' %} is-current{% endif %}" href="{{ url_for('main.speaker_pool') }}" {% if current_section == 'speaker_pool' %}aria-current="page"{% endif %}>Speaker pool</a></li>
+            <li class="nav-item"><a class="nav-link{% if current_section == 'calendar' %} is-current{% endif %}" href="{{ url_for('main.calendar') }}" {% if current_section == 'calendar' %}aria-current="page"{% endif %}>Calendar</a></li>
+            <li class="nav-item"><a class="nav-link{% if current_section == 'talks' %} is-current{% endif %}" href="{{ url_for('main.talks') }}" {% if current_section == 'talks' %}aria-current="page"{% endif %}>Talks</a></li>
+            <li class="nav-item"><a class="nav-link{% if current_section == 'interviews' %} is-current{% endif %}" href="{{ url_for('main.interviews') }}" {% if current_section == 'interviews' %}aria-current="page"{% endif %}>Interviews</a></li>
+            <li class="nav-item"><a class="nav-link{% if current_section == 'events' %} is-current{% endif %}" href="{{ url_for('main.events') }}" {% if current_section == 'events' %}aria-current="page"{% endif %}>Events</a></li>
+            <li class="nav-item"><a class="nav-link{% if current_section == 'cleaning' %} is-current{% endif %}" href="{{ url_for('main.cleaning') }}" {% if current_section == 'cleaning' %}aria-current="page"{% endif %}>Cleaning</a></li>
+            <li class="nav-item"><a class="nav-link{% if current_section == 'members' %} is-current{% endif %}" href="{{ url_for('main.members') }}" {% if current_section == 'members' %}aria-current="page"{% endif %}>Members</a></li>
+            <li class="nav-item"><a class="nav-link{% if current_section == 'bulletin' %} is-current{% endif %}" href="{{ url_for('main.bulletin_builder') }}" {% if current_section == 'bulletin' %}aria-current="page"{% endif %}>Bulletin</a></li>
+            <li class="nav-item"><a class="nav-link{% if current_section == 'baptism' %} is-current{% endif %}" href="{{ url_for('main.baptism_builder') }}" {% if current_section == 'baptism' %}aria-current="page"{% endif %}>Baptism</a></li>
           </ul>
           <div class="d-flex gap-2 align-items-center">
             <span class="navbar-text small text-muted">{{ current_user.email }}</span>
@@ -58,6 +76,15 @@
 
       {% block content %}{% endblock %}
     </main>
+
+    {% if current_user.is_authenticated %}
+    <nav class="phone-nav" aria-label="Everyday pages">
+      <a class="{% if current_section == 'calendar' %}is-current{% endif %}" href="{{ url_for('main.calendar') }}" {% if current_section == 'calendar' %}aria-current="page"{% endif %}>Calendar</a>
+      <a class="{% if current_section == 'talks' %}is-current{% endif %}" href="{{ url_for('main.talks') }}" {% if current_section == 'talks' %}aria-current="page"{% endif %}>Talks</a>
+      <a class="{% if current_section == 'cleaning' %}is-current{% endif %}" href="{{ url_for('main.cleaning') }}" {% if current_section == 'cleaning' %}aria-current="page"{% endif %}>Cleaning</a>
+      <a class="{% if current_section == 'members' %}is-current{% endif %}" href="{{ url_for('main.members') }}" {% if current_section == 'members' %}aria-current="page"{% endif %}>Members</a>
+    </nav>
+    {% endif %}
 
     <script src="{{ url_for('static', filename='vendor/bootstrap.bundle.min.js') }}"></script>
     {% block scripts %}{% endblock %}

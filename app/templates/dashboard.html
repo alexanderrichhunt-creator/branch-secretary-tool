@@ -7,7 +7,14 @@
   </div>
   <div class="page-actions">
     <a class="btn btn-outline-primary btn-sm" href="{{ url_for('main.speaker_pool') }}">Speaker pool</a>
-    <a class="btn btn-outline-primary btn-sm" href="{{ url_for('main.talks') }}">Add talk</a>
+    <button
+      type="button"
+      class="btn btn-outline-primary btn-sm"
+      data-bs-toggle="modal"
+      data-bs-target="#dashboardAddTalkModal"
+      data-add-talk-date="{{ current_talk_week.sacrament_date.isoformat() }}"
+      data-add-talk-label="Add talk — {{ current_talk_week.sacrament_date.strftime('%b %d, %Y') }}"
+    >Add talk</button>
     <a class="btn btn-outline-success btn-sm" href="{{ url_for('main.interviews') }}">Add interview</a>
     <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('main.calendar') }}">Calendar</a>
   </div>
