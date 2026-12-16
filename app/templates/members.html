@@ -7,6 +7,9 @@
   </div>
   <div class="page-actions">
     <a class="btn btn-outline-primary btn-sm" href="{{ url_for('main.speaker_pool') }}">Speaker pool</a>
+    {% if current_user.role == "admin" %}
+      <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('main.member_sync_status') }}">LCR sync</a>
+    {% endif %}
   </div>
 </div>
 
@@ -111,7 +114,19 @@
             <tbody>
               {% for m in members %}
                 <tr>
-                  <td class="fw-semibold">{{ m.full_name }}</td>
+                  <td>
+                    <div class="fw-semibold">
+                      {{ m.full_name }}
+                      {% if not m.is_active %}<span class="badge text-bg-secondary">Inactive</span>{% endif %}
+                    </div>
+                    <div class="small muted">{{ m.display_calling() or "No calling" }}</div>
+                    <form class="d-flex gap-1 mt-1" method="post" action="{{ url_for('main.set_calling_override', member_id=m.id) }}">
+                      {% if q %}<input type="hidden" name="q" value="{{ q }}" />{% endif %}
+                      {% if regular_only %}<input type="hidden" name="regular" value="1" />{% endif %}
+                      <input class="form-control form-control-sm" name="calling_override" value="{{ m.calling_override or '' }}" placeholder="Calling override" aria-label="Calling override for {{ m.full_name }}" />
+                      <button class="btn btn-outline-secondary btn-sm" type="submit">Save</button>
+                    </form>
+                  </td>
                   <td class="text-nowrap">
                     {% if m.birthdate %}
                       {{ m.birthdate.strftime("%b %d, %Y") }}

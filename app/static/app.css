@@ -37,6 +37,51 @@ body {
   color: var(--app-accent);
 }
 
+.app-navbar .nav-link.is-current {
+  color: var(--app-accent);
+  background: #e8f0fe;
+  border-radius: 6px;
+}
+
+.phone-nav {
+  display: none;
+}
+
+@media (max-width: 991.98px) {
+  .phone-nav {
+    display: flex;
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 1030;
+    background: var(--app-surface);
+    border-top: 1px solid var(--app-border);
+    padding: 0.35rem 0.25rem calc(0.35rem + env(safe-area-inset-bottom));
+    gap: 0.25rem;
+  }
+
+  body:has(.phone-nav) .app-main {
+    padding-bottom: calc(4.25rem + env(safe-area-inset-bottom));
+  }
+
+  .phone-nav a {
+    flex: 1 1 0;
+    text-align: center;
+    text-decoration: none;
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--app-muted);
+    padding: 0.45rem 0.15rem;
+    border-radius: 8px;
+  }
+
+  .phone-nav a.is-current {
+    color: var(--app-accent);
+    background: #e8f0fe;
+  }
+}
+
 .container-max {
   max-width: 1440px;
 }

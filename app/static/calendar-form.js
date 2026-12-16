@@ -274,7 +274,7 @@
     if (speakerText) speakerText.value = suggestion.speaker_text || "";
 
     const callingInput = slot.querySelector(".cal-speaker-calling");
-    if (callingInput) callingInput.value = suggestion.calling || "";
+    if (callingInput && suggestion.calling) callingInput.value = suggestion.calling;
 
     const topic = slot.querySelector(".cal-speaker-topic");
     if (topic) topic.value = suggestion.topic || "";

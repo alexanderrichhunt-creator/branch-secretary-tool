@@ -19,6 +19,15 @@ class User(db.Model, UserMixin):
         return check_password_hash(self.password_hash, password)
 
 
+class AppSetting(db.Model):
+    """Unused leftover table. Sessions are signed with SESSION_SECRET, not a row here."""
+
+    __tablename__ = "app_setting"
+
+    key = db.Column(db.String(64), primary_key=True)
+    value = db.Column(db.Text, nullable=False)
+
+
 @login_manager.user_loader
 def load_user(user_id: str):
     return User.query.get(int(user_id))
@@ -31,10 +40,49 @@ class Member(db.Model):
     birthdate = db.Column(db.Date, nullable=True)
     group_label = db.Column(db.String(64), nullable=True)  # e.g., Youth / Adult
     is_regular_attendee = db.Column(db.Boolean, nullable=False, default=False, index=True)
+    # LCR directory fields. calling_override is typed by hand and is never overwritten by sync.
+    lcr_id = db.Column(db.String(64), nullable=True, index=True)
+    preferred_name = db.Column(db.String(256), nullable=True)
+    household = db.Column(db.String(256), nullable=True)
+    phone = db.Column(db.String(64), nullable=True)
+    email = db.Column(db.String(320), nullable=True)
+    calling_override = db.Column(db.String(512), nullable=True)
+    is_active = db.Column(db.Boolean, nullable=False, default=True, index=True)
+    lcr_managed = db.Column(db.Boolean, nullable=False, default=False)
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
 
     talks = db.relationship("Talk", back_populates="member", cascade="all, delete-orphan")
     interviews = db.relationship("Interview", back_populates="member", cascade="all, delete-orphan")
+    lcr_callings = db.relationship(
+        "MemberCalling",
+        back_populates="member",
+        cascade="all, delete-orphan",
+        order_by="MemberCalling.id",
+    )
+
+    def lcr_calling_text(self) -> str:
+        names = [(row.name or "").strip() for row in self.lcr_callings]
+        return "; ".join(name for name in names if name)
+
+    def display_calling(self) -> str:
+        override = (self.calling_override or "").strip()
+        if override:
+            return override
+        return self.lcr_calling_text()
+
+
+class MemberCalling(db.Model):
+    """Callings last sent by an LCR sync. The member override is stored separately."""
+
+    __tablename__ = "member_calling"
+
+    id = db.Column(db.Integer, primary_key=True)
+    member_id = db.Column(db.Integer, db.ForeignKey("member.id", ondelete="CASCADE"), nullable=False, index=True)
+    name = db.Column(db.String(256), nullable=False, default="")
+    organization = db.Column(db.String(256), nullable=True)
+    sustained_on = db.Column(db.Date, nullable=True)
+
+    member = db.relationship("Member", back_populates="lcr_callings")
 
 
 cleaning_assignees = db.Table(

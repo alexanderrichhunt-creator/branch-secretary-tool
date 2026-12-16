@@ -203,6 +203,34 @@ def _next_interview_occurrence(interview: Interview, after: datetime | None = No
     return next_interview_at(interview, after or app_now())
 
 
+def _bounded_minutes(raw: str | None, default: int = 15) -> int:
+    try:
+        value = int((raw or "").strip() or default)
+    except (TypeError, ValueError):
+        value = default
+    return max(5, min(value, 180))
+
+
+def _safe_same_site_redirect(target: str | None, fallback: str):
+    """Redirect only to a same-site path. Ignore off-site Referer values."""
+    raw = (target or "").strip()
+    if (
+        raw.startswith("/")
+        and not raw.startswith("//")
+        and "\\" not in raw
+        and "\r" not in raw
+        and "\n" not in raw
+    ):
+        return redirect(raw)
+    return redirect(fallback)
+
+
+def _download_stem(raw: str, fallback: str) -> str:
+    cleaned = "".join(ch if ch.isalnum() or ch in "._-" else "-" for ch in (raw or ""))
+    cleaned = cleaned.strip(".-")[:80]
+    return cleaned or fallback
+
+
 def _parse_interview_schedule_from_form() -> tuple[datetime | None, int | None, str | None]:
     """Parse interview start + duration from datetime-local or calendar date/time fields."""
     starts_at_raw = (request.form.get("starts_at") or "").strip()
@@ -211,8 +239,8 @@ def _parse_interview_schedule_from_form() -> tuple[datetime | None, int | None, 
             starts_at = datetime.strptime(starts_at_raw, "%Y-%m-%dT%H:%M")
         except Exception:
             return None, None, "Invalid start date & time."
-        duration_minutes = int(request.form.get("duration_minutes") or "15")
-        return starts_at, max(5, min(duration_minutes, 180)), None
+        duration_minutes = _bounded_minutes(request.form.get("duration_minutes"))
+        return starts_at, duration_minutes, None
 
     event_date_raw = (request.form.get("event_date") or "").strip()
     start_time_raw = (request.form.get("start_time") or "").strip()
@@ -820,6 +848,15 @@ def _build_upcoming_events(limit: int = 8) -> list[dict]:
 main_bp = Blueprint("main", __name__)
 
 
+@main_bp.before_request
+def _branch_records_require_login():
+    """Every branch-record page and API on this blueprint requires a signed-in user."""
+    if request.endpoint == "main.home":
+        return None
+    if not current_user.is_authenticated:
+        return redirect(url_for("auth.login"))
+
+
 @main_bp.get("/")
 def home():
     if current_user.is_authenticated:
@@ -872,7 +909,8 @@ def members():
     if regular_only:
         query = query.filter(Member.is_regular_attendee.is_(True))
     if q:
-        query = query.filter(Member.full_name.ilike(f"%{q}%"))
+        escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        query = query.filter(Member.full_name.ilike(f"%{escaped}%", escape="\\"))
     members = query.order_by(Member.full_name.asc()).all()
     regular_count = Member.query.filter(Member.is_regular_attendee.is_(True)).count()
     return render_template(
@@ -1020,6 +1058,33 @@ def delete_member(member_id: int):
     )
 
 
+@main_bp.post("/members/<int:member_id>/calling-override")
+@login_required
+def set_calling_override(member_id: int):
+    member = Member.query.get_or_404(member_id)
+    member.calling_override = _parse_calling_submission(request.form.get("calling_override"))
+    db.session.commit()
+    flash(f"Calling override saved for {member.full_name}.", "success")
+    return redirect(
+        url_for(
+            "main.members",
+            q=request.form.get("q") or "",
+            regular=request.form.get("regular") or "",
+        )
+    )
+
+
+@main_bp.get("/admin/member-sync")
+@login_required
+def member_sync_status():
+    if getattr(current_user, "role", None) != "admin":
+        flash("Only admins can view the LCR sync.", "danger")
+        return redirect(url_for("main.dashboard"))
+    from .member_sync import last_member_sync
+
+    return render_template("admin/member_sync.html", sync=last_member_sync(), title="LCR member sync")
+
+
 @main_bp.post("/members/<int:member_id>/regular-attendee")
 @login_required
 def set_member_regular_attendee(member_id: int):
@@ -1044,7 +1109,7 @@ def set_member_regular_attendee(member_id: int):
             }
         )
     flash(message, "success")
-    return redirect(request.referrer or url_for("main.members"))
+    return _safe_same_site_redirect(request.referrer, url_for("main.members"))
 
 
 @main_bp.post("/members/add")
@@ -1532,7 +1597,7 @@ def edit_interview_post(interview_id: int):
 
     member_id, who_text = _parse_interview_who_submission()
     starts_at_raw = (request.form.get("starts_at") or "").strip()
-    duration_minutes = int(request.form.get("duration_minutes") or "15")
+    duration_minutes = _bounded_minutes(request.form.get("duration_minutes"))
     purpose = (request.form.get("purpose") or "Interview").strip() or "Interview"
     notes = (request.form.get("notes") or "").strip() or None
 
@@ -2586,7 +2651,7 @@ def baptism_export(fmt: str):
     from .baptism import baptism_from_form, build_baptism_text, export_docx
 
     data = baptism_from_form(request.form)
-    suffix = (data.get("service_date_display") or "program").replace(",", "").replace(" ", "-")
+    suffix = _download_stem(data.get("service_date_display") or "", "program")
 
     try:
         if fmt == "docx":
@@ -2605,8 +2670,8 @@ def baptism_export(fmt: str):
                 download_name=f"baptism-program-{suffix}.txt",
                 mimetype="text/plain; charset=utf-8",
             )
-    except Exception as exc:
-        flash(f"Could not create {fmt.upper()} file: {exc}", "danger")
+    except Exception:
+        flash("Could not create that file.", "danger")
         return redirect(url_for("main.baptism_builder"))
 
     flash("Unknown export format.", "warning")
@@ -2645,8 +2710,8 @@ def bulletin_export(fmt: str):
                 download_name=f"branch-bulletin-{suffix}.txt",
                 mimetype="text/plain; charset=utf-8",
             )
-    except Exception as exc:
-        flash(f"Could not create {fmt.upper()} file: {exc}", "danger")
+    except Exception:
+        flash("Could not create that file.", "danger")
         return redirect(url_for("main.bulletin_builder"))
 
     flash("Unknown export format.", "warning")

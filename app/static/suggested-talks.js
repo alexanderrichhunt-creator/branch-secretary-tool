@@ -242,7 +242,7 @@
     }
 
     const editCalling = document.getElementById("suggested_edit_calling");
-    if (editCalling) editCalling.value = suggestion.calling || "";
+    if (editCalling && suggestion.calling) editCalling.value = suggestion.calling;
 
     showFormError(editForm.querySelector(".cal-suggested-edit-error"), "");
     if (editModal) editModal.show();

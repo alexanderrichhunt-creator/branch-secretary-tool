@@ -60,7 +60,7 @@ GET /api/stream/program?date=YYYY-MM-DD
 `date` is optional. When omitted, the next/current sacrament Sunday is used
 (same rule as the bulletin builder).
 
-### Auth (any one)
+### Auth (header only)
 
 ```http
 Authorization: Bearer <STREAM_API_KEY>
@@ -70,11 +70,7 @@ Authorization: Bearer <STREAM_API_KEY>
 X-Stream-Api-Key: <STREAM_API_KEY>
 ```
 
-```http
-GET /api/stream/program?date=2026-07-12&api_key=<STREAM_API_KEY>
-```
-
-Prefer a header in production; the query param is mainly for quick tests.
+The key is not accepted in the query string. `date` may still be a query parameter.
 
 ### Example
 
@@ -125,6 +121,14 @@ are only present when available in the app’s lyrics data (Children’s Songboo
 populated today; Hymns titles always resolve from `data/hymns.json`).
 
 `calling` is reserved for a future field and is currently always `null`.
+
+## Hosting
+
+Render starts the app with `gunicorn --bind 0.0.0.0:$PORT run:app` and its own `DATABASE_URL`. On Render, the existing `SECRET_KEY` still signs sessions. The published Grok Build app requires `SESSION_SECRET` and refuses requests when it is missing.
+
+Grok Build runs `wsgi.py` and gives the app a separate Postgres database. The live rows stay in whatever database Render's `DATABASE_URL` points at (this account has no Render Postgres and the web service has no disk). To bring them over, set `SOURCE_DATABASE_URL` to that same connection string. On startup, if the new database has no users, the app copies every table once. Existing sign-in passwords keep working because the password hashes are copied. Then remove `SOURCE_DATABASE_URL`. If the copy cannot reach the source, the new database is left empty so the next start can try again.
+
+`STREAM_API_KEY` is optional. When it is unset, `GET /api/stream/program` stays disabled. The same header also authorizes `POST /api/admin/import`, which loads a JSON table export into an empty database. That endpoint does not read files from the repository.
 
 ## Notes about Church data
 

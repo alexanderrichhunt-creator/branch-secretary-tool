@@ -2,7 +2,7 @@ import os
 from datetime import date, datetime, timezone
 
 from dotenv import load_dotenv
-from flask import Flask
+from flask import Flask, redirect
 from flask_login import LoginManager
 from flask_sqlalchemy import SQLAlchemy
 
@@ -11,33 +11,63 @@ db = SQLAlchemy()
 login_manager = LoginManager()
 login_manager.login_view = "auth.login"
 
+# Public placeholders must never sign a session or a password-reset token.
+_REJECTED_SESSION_SECRETS = frozenset({"change-me", "dev-secret-key"})
+
+
+def _session_secret() -> str:
+    """Return the session key, or empty when the app must refuse every request.
+
+    The published app accepts only SESSION_SECRET. Render can still use the
+    SECRET_KEY already set on that service, and never a public placeholder.
+    """
+    published = bool((os.environ.get("CURSOR_APP_ID") or "").strip())
+    names = ("SESSION_SECRET",) if published else ("SESSION_SECRET", "SECRET_KEY")
+    for name in names:
+        value = (os.environ.get(name) or "").strip()
+        if value and value not in _REJECTED_SESSION_SECRETS:
+            return value
+    return ""
+
 
 def create_app():
     load_dotenv()
 
     app = Flask(__name__)
-    app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "dev-secret-key")
+    session_secret = _session_secret()
+    app.config["SESSION_CONFIGURED"] = bool(session_secret)
+    # Flask needs a key object to build a response. When no secret is configured,
+    # this per-process value is never used to accept a session: requests are refused.
+    app.config["SECRET_KEY"] = session_secret or os.urandom(32).hex()
     # Machine key for OBS / stream controller (optional). When unset, /api/stream/* returns 503.
     app.config["STREAM_API_KEY"] = (os.environ.get("STREAM_API_KEY") or "").strip()
-    database_url = os.environ.get("DATABASE_URL", "sqlite:///data.db")
-    # Render/Neon commonly provide "postgres://" or "postgresql://".
-    # SQLAlchemy defaults those to the psycopg2 driver, but this project uses psycopg (v3).
-    if database_url.startswith("postgres://"):
-        database_url = "postgresql+psycopg://" + database_url[len("postgres://") :]
-    elif database_url.startswith("postgresql://"):
-        database_url = "postgresql+psycopg://" + database_url[len("postgresql://") :]
+    database_url, ephemeral = _select_database_url()
+    app.config["EPHEMERAL_DATABASE"] = ephemeral
 
     app.config["SQLALCHEMY_DATABASE_URI"] = database_url
     app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
     # Render/Neon/cloud Postgres close idle connections. Without these options the
     # first request after idle often gets a 500 (stale SSL socket); refresh works.
+    # A published app uses a short-lived connection per checkout so idle instances
+    # do not hold a pool of database sessions.
     if database_url.startswith("postgresql"):
-        app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {
-            "pool_pre_ping": True,  # discard dead connections before use
-            "pool_recycle": 280,  # recycle before typical idle timeouts (~5 min)
-            "pool_size": 5,
-            "max_overflow": 5,
-        }
+        if (os.environ.get("CURSOR_APP_ID") or "").strip():
+            from sqlalchemy.pool import NullPool
+
+            app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {
+                "pool_pre_ping": True,
+                "poolclass": NullPool,
+            }
+        else:
+            app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {
+                "pool_pre_ping": True,  # discard dead connections before use
+                "pool_recycle": 280,  # recycle before typical idle timeouts (~5 min)
+                "pool_size": 5,
+                "max_overflow": 5,
+            }
+    if (os.environ.get("CURSOR_APP_ID") or "").strip():
+        app.config["SESSION_COOKIE_SECURE"] = True
+        app.config["PREFERRED_URL_SCHEME"] = "https"
 
     db.init_app(app)
     login_manager.init_app(app)
@@ -47,16 +77,48 @@ def create_app():
     from .auth import auth_bp
     from .stream import stream_bp
     from .pwa import pwa_bp
+    from .import_api import import_bp
 
     app.register_blueprint(main_bp)
     app.register_blueprint(auth_bp, url_prefix="/auth")
     app.register_blueprint(stream_bp)
     app.register_blueprint(pwa_bp)
+    app.register_blueprint(import_bp)
 
+    @app.before_request
+    def _refuse_without_session_secret():
+        if app.config.get("SESSION_CONFIGURED"):
+            return None
+        return ("SESSION_SECRET is not set.", 503)
+
+    app.config["DATABASE_UNAVAILABLE"] = False
     with app.app_context():
-        db.create_all()
-        _apply_schema_patches()
-        _maybe_init_admin()
+        try:
+            db.create_all()
+            _apply_schema_patches()
+            # Copying an empty or unreachable source must not create a local admin.
+            # That account would make the database look occupied and block a later copy.
+            from .source_copy import copy_source_if_needed
+
+            copy_status = copy_source_if_needed(app)
+            if copy_status not in ("busy", "failed"):
+                _maybe_init_admin()
+        except Exception as exc:
+            # Startup has to finish even when the database is down or the disk is
+            # read-only, so a signed-out visitor still reaches the sign-in page.
+            app.config["DATABASE_UNAVAILABLE"] = True
+            app.logger.error(
+                "Database setup failed (%s). The sign-in page still loads.",
+                type(exc).__name__,
+            )
+            db.session.rollback()
+
+    from sqlalchemy.exc import SQLAlchemyError
+
+    @app.errorhandler(SQLAlchemyError)
+    def _database_request_failed(exc):
+        app.logger.error("Database request failed (%s).", type(exc).__name__)
+        return redirect("/auth/login")
 
     app.jinja_env.globals["now"] = lambda: datetime.now(tz=timezone.utc)
     app.jinja_env.globals["member_label"] = _member_label
@@ -82,6 +144,24 @@ def create_app():
     app.jinja_env.globals["WEEKDAY_NAMES"] = WEEKDAY_NAMES
     app.jinja_env.globals["NTH_WEEKDAY_CHOICES"] = NTH_WEEKDAY_CHOICES
     return app
+
+
+def _select_database_url() -> tuple[str, bool]:
+    """Return (sqlalchemy url, ephemeral).
+
+    Render keeps using DATABASE_URL, including sqlite. A published app gets its
+    own Postgres URL from the host. If that URL is missing while the process is
+    only being imported for a build, use an in-memory database and refuse requests.
+    """
+    from .source_copy import normalize_database_url
+
+    configured = (os.environ.get("DATABASE_URL") or "").strip()
+    published = bool((os.environ.get("CURSOR_APP_ID") or "").strip())
+    if configured:
+        return normalize_database_url(configured), False
+    if published:
+        return "sqlite://", True
+    return "sqlite:///data.db", False
 
 
 def _apply_schema_patches():
@@ -160,6 +240,7 @@ def _apply_schema_patches():
             conn.execute(
                 text("ALTER TABLE suggested_talk ADD COLUMN IF NOT EXISTS calling VARCHAR(256)")
             )
+            _postgres_patch_member_lcr(conn)
         elif dialect == "sqlite":
             _sqlite_patch_talk_interview_schema(conn, engine, inspect)
             _sqlite_patch_event_schema(conn, engine, inspect)
@@ -267,6 +348,43 @@ def _sqlite_patch_bulletin_defaults_schema(conn, engine, sa_inspect):
             conn.execute(text(f"ALTER TABLE bulletin_defaults ADD COLUMN {col} VARCHAR(256) DEFAULT ''"))
 
 
+def _postgres_patch_member_lcr(conn) -> None:
+    from sqlalchemy import text
+
+    for statement in (
+        "ALTER TABLE member ADD COLUMN IF NOT EXISTS lcr_id VARCHAR(64)",
+        "ALTER TABLE member ADD COLUMN IF NOT EXISTS preferred_name VARCHAR(256)",
+        "ALTER TABLE member ADD COLUMN IF NOT EXISTS household VARCHAR(256)",
+        "ALTER TABLE member ADD COLUMN IF NOT EXISTS phone VARCHAR(64)",
+        "ALTER TABLE member ADD COLUMN IF NOT EXISTS email VARCHAR(320)",
+        "ALTER TABLE member ADD COLUMN IF NOT EXISTS calling_override VARCHAR(512)",
+        "ALTER TABLE member ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE",
+        "ALTER TABLE member ADD COLUMN IF NOT EXISTS lcr_managed BOOLEAN NOT NULL DEFAULT FALSE",
+        "CREATE UNIQUE INDEX IF NOT EXISTS ix_member_lcr_id ON member (lcr_id)",
+    ):
+        conn.execute(text(statement))
+
+
+def _sqlite_add_member_lcr_columns(conn, sa_inspect, engine) -> None:
+    from sqlalchemy import text
+
+    cols = {c["name"] for c in sa_inspect(engine).get_columns("member")}
+    additions = (
+        ("lcr_id", "VARCHAR(64)"),
+        ("preferred_name", "VARCHAR(256)"),
+        ("household", "VARCHAR(256)"),
+        ("phone", "VARCHAR(64)"),
+        ("email", "VARCHAR(320)"),
+        ("calling_override", "VARCHAR(512)"),
+        ("is_active", "BOOLEAN NOT NULL DEFAULT 1"),
+        ("lcr_managed", "BOOLEAN NOT NULL DEFAULT 0"),
+    )
+    for name, ddl in additions:
+        if name not in cols:
+            conn.execute(text(f"ALTER TABLE member ADD COLUMN {name} {ddl}"))
+    conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_member_lcr_id ON member (lcr_id)"))
+
+
 def _sqlite_patch_member_schema(conn, engine, sa_inspect):
     from sqlalchemy import text
 
@@ -278,6 +396,7 @@ def _sqlite_patch_member_schema(conn, engine, sa_inspect):
         conn.execute(
             text("ALTER TABLE member ADD COLUMN is_regular_attendee BOOLEAN NOT NULL DEFAULT 0")
         )
+    _sqlite_add_member_lcr_columns(conn, sa_inspect, engine)
 
 
 def _sqlite_patch_suggested_talk_schema(conn, engine, sa_inspect):

@@ -1,0 +1,18 @@
+[project]
+name = "branch-secretary-tool"
+version = "1.0.0"
+requires-python = ">=3.12"
+dependencies = [
+  "Flask==3.1.1",
+  "Flask-Login==0.6.3",
+  "Flask-SQLAlchemy==3.1.1",
+  "Flask-WTF==1.2.2",
+  "python-dotenv==1.1.0",
+  "gunicorn==23.0.0",
+  "psycopg[binary]==3.2.13",
+  "python-docx==1.1.2",
+  "python-dateutil==2.9.0.post0",
+]
+
+[tool.vercel]
+entrypoint = "wsgi:app"
