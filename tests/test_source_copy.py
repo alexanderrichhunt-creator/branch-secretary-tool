@@ -35,9 +35,11 @@ class SourceCopyTests(unittest.TestCase):
                 "DATABASE_URL",
                 "SOURCE_DATABASE_URL",
                 "SECRET_KEY",
+                "SESSION_SECRET",
                 "INIT_ADMIN_EMAIL",
                 "INIT_ADMIN_PASSWORD",
                 "CURSOR_APP_ID",
+                "STREAM_API_KEY",
             )
         }
         self.source_file = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
@@ -156,26 +158,37 @@ class SourceCopyTests(unittest.TestCase):
         with app.app_context():
             self.assertEqual(User.query.count(), 1)
 
-    def test_secret_key_persists_when_env_is_unset(self):
+    def test_missing_session_secret_refuses_every_request(self):
         os.environ["DATABASE_URL"] = _sqlite_url(self.dest_file.name)
         os.environ.pop("SECRET_KEY", None)
+        os.environ.pop("SESSION_SECRET", None)
         os.environ.pop("SOURCE_DATABASE_URL", None)
         os.environ.pop("CURSOR_APP_ID", None)
-        os.environ["INIT_ADMIN_EMAIL"] = "admin@example.com"
-        os.environ["INIT_ADMIN_PASSWORD"] = "test-password-123"
         from app import create_app
 
-        first = create_app()
-        key = first.config["SECRET_KEY"]
-        self.assertNotEqual(key, "dev-secret-key")
-        self.assertGreater(len(key), 20)
-        second = create_app()
-        self.assertEqual(second.config["SECRET_KEY"], key)
+        app = create_app()
+        self.assertFalse(app.config["SESSION_CONFIGURED"])
+        response = app.test_client().get("/")
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn(b"dev-secret-key", response.data)
+        self.assertNotIn(b"Sign in", response.data)
+
+    def test_placeholder_session_secret_is_rejected(self):
+        os.environ["DATABASE_URL"] = _sqlite_url(self.dest_file.name)
+        os.environ["SECRET_KEY"] = "change-me"
+        os.environ["SESSION_SECRET"] = "dev-secret-key"
+        os.environ.pop("CURSOR_APP_ID", None)
+        from app import create_app
+
+        app = create_app()
+        self.assertFalse(app.config["SESSION_CONFIGURED"])
+        self.assertEqual(app.test_client().get("/auth/login").status_code, 503)
 
     def test_published_app_without_database_refuses_requests(self):
         os.environ.pop("DATABASE_URL", None)
         os.environ.pop("SOURCE_DATABASE_URL", None)
-        os.environ["SECRET_KEY"] = "test-secret"
+        os.environ["SESSION_SECRET"] = "test-secret"
+        os.environ.pop("SECRET_KEY", None)
         os.environ["CURSOR_APP_ID"] = "test-app"
         os.environ["INIT_ADMIN_EMAIL"] = "admin@example.com"
         os.environ["INIT_ADMIN_PASSWORD"] = "test-password-123"
@@ -195,7 +208,8 @@ class SourceCopyTests(unittest.TestCase):
     def test_unreachable_database_still_sends_visitors_to_sign_in(self):
         os.environ["DATABASE_URL"] = "postgresql+psycopg://branch:branch@127.0.0.1:1/none"
         os.environ.pop("SOURCE_DATABASE_URL", None)
-        os.environ["SECRET_KEY"] = "test-secret"
+        os.environ["SESSION_SECRET"] = "test-secret"
+        os.environ.pop("SECRET_KEY", None)
         os.environ["CURSOR_APP_ID"] = "test-app"
         os.environ.pop("INIT_ADMIN_EMAIL", None)
         os.environ.pop("INIT_ADMIN_PASSWORD", None)
@@ -211,3 +225,57 @@ class SourceCopyTests(unittest.TestCase):
         self.assertIn(b"Sign in", login.data)
         self.assertNotIn(b"Traceback", login.data)
         self.assertNotIn(b"127.0.0.1", login.data)
+
+    def test_published_app_requires_session_secret_specifically(self):
+        os.environ["DATABASE_URL"] = _sqlite_url(self.dest_file.name)
+        os.environ["SECRET_KEY"] = "render-only-secret"
+        os.environ.pop("SESSION_SECRET", None)
+        os.environ["CURSOR_APP_ID"] = "test-app"
+        from app import create_app
+
+        app = create_app()
+        self.assertFalse(app.config["SESSION_CONFIGURED"])
+        self.assertEqual(app.test_client().get("/").status_code, 503)
+
+    def test_records_require_login_and_stream_key_is_header_only(self):
+        os.environ["DATABASE_URL"] = _sqlite_url(self.dest_file.name)
+        os.environ["SESSION_SECRET"] = "test-secret"
+        os.environ.pop("SECRET_KEY", None)
+        os.environ.pop("CURSOR_APP_ID", None)
+        os.environ["STREAM_API_KEY"] = "stream-test-key"
+        os.environ["INIT_ADMIN_EMAIL"] = "admin@example.com"
+        os.environ["INIT_ADMIN_PASSWORD"] = "test-password-123"
+        from app import create_app
+
+        client = create_app().test_client()
+        for path in (
+            "/members",
+            "/calendar",
+            "/cleaning",
+            "/talks",
+            "/api/events",
+            "/api/cleaning",
+            "/calendar/print",
+            "/bulletin",
+            "/baptism",
+        ):
+            response = client.get(path)
+            self.assertEqual(response.status_code, 302, path)
+            self.assertIn("/auth/login", response.headers["Location"])
+        query = client.get("/api/stream/program?date=2026-12-20&api_key=stream-test-key")
+        self.assertEqual(query.status_code, 401)
+        self.assertNotIn(b"schema_version", query.data)
+        header = client.get(
+            "/api/stream/program?date=2026-12-20",
+            headers={"X-Stream-Api-Key": "stream-test-key"},
+        )
+        self.assertEqual(header.status_code, 200)
+        bearer = client.get(
+            "/api/stream/program?date=2026-12-20",
+            headers={"Authorization": "Bearer stream-test-key"},
+        )
+        self.assertEqual(bearer.status_code, 200)
+        login = client.get("/auth/login")
+        self.assertEqual(login.status_code, 200)
+        self.assertNotIn(b"jsdelivr", login.data)
+        self.assertIn(b"/static/vendor/bootstrap.min.css", login.data)

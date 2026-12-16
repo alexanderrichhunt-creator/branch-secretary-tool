@@ -24,16 +24,12 @@ def stream_api_key_configured() -> bool:
 
 
 def _extract_stream_api_key() -> str:
-    """Accept Bearer token, X-Stream-Api-Key header, or api_key query param."""
+    """Accept the key from a header only. Query strings are not accepted."""
     auth = (request.headers.get("Authorization") or "").strip()
     if auth.lower().startswith("bearer "):
         return auth[7:].strip()
 
-    header_key = (request.headers.get("X-Stream-Api-Key") or "").strip()
-    if header_key:
-        return header_key
-
-    return (request.args.get("api_key") or "").strip()
+    return (request.headers.get("X-Stream-Api-Key") or "").strip()
 
 
 def check_stream_api_key():
@@ -389,10 +385,9 @@ def _talks_for_stream_date(talk_date: date) -> list:
 def api_stream_program():
     """OBS-ready sacrament program for a date (API key auth, not session login).
 
-    Auth (any one):
+    Auth (header only, either one):
       Authorization: Bearer <STREAM_API_KEY>
       X-Stream-Api-Key: <STREAM_API_KEY>
-      ?api_key=<STREAM_API_KEY>  (convenient for quick tests; prefer headers)
 
     Query:
       date=YYYY-MM-DD  (optional; defaults to next/this sacrament Sunday)

@@ -820,6 +820,15 @@ def _build_upcoming_events(limit: int = 8) -> list[dict]:
 main_bp = Blueprint("main", __name__)
 
 
+@main_bp.before_request
+def _branch_records_require_login():
+    """Every branch-record page and API on this blueprint requires a signed-in user."""
+    if request.endpoint == "main.home":
+        return None
+    if not current_user.is_authenticated:
+        return redirect(url_for("auth.login"))
+
+
 @main_bp.get("/")
 def home():
     if current_user.is_authenticated:

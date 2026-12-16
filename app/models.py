@@ -20,7 +20,7 @@ class User(db.Model, UserMixin):
 
 
 class AppSetting(db.Model):
-    """Server-side settings. Holds the session key when SECRET_KEY is not set."""
+    """Unused leftover table. Sessions are signed with SESSION_SECRET, not a row here."""
 
     __tablename__ = "app_setting"
 

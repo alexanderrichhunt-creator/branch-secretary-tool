@@ -11,16 +11,34 @@ db = SQLAlchemy()
 login_manager = LoginManager()
 login_manager.login_view = "auth.login"
 
+# Public placeholders must never sign a session or a password-reset token.
+_REJECTED_SESSION_SECRETS = frozenset({"change-me", "dev-secret-key"})
+
+
+def _session_secret() -> str:
+    """Return the session key, or empty when the app must refuse every request.
+
+    The published app accepts only SESSION_SECRET. Render can still use the
+    SECRET_KEY already set on that service, and never a public placeholder.
+    """
+    published = bool((os.environ.get("CURSOR_APP_ID") or "").strip())
+    names = ("SESSION_SECRET",) if published else ("SESSION_SECRET", "SECRET_KEY")
+    for name in names:
+        value = (os.environ.get(name) or "").strip()
+        if value and value not in _REJECTED_SESSION_SECRETS:
+            return value
+    return ""
+
 
 def create_app():
     load_dotenv()
 
     app = Flask(__name__)
-    # Render sets SECRET_KEY. Grok Build does not: a key is stored in the database
-    # after startup so sessions survive a restart. This placeholder is replaced then.
-    configured_secret = (os.environ.get("SECRET_KEY") or "").strip()
-    app.config["SECRET_KEY"] = configured_secret or "dev-secret-key"
-    app.config["SECRET_KEY_FROM_ENV"] = bool(configured_secret)
+    session_secret = _session_secret()
+    app.config["SESSION_CONFIGURED"] = bool(session_secret)
+    # Flask needs a key object to build a response. When no secret is configured,
+    # this per-process value is never used to accept a session: requests are refused.
+    app.config["SECRET_KEY"] = session_secret or os.urandom(32).hex()
     # Machine key for OBS / stream controller (optional). When unset, /api/stream/* returns 503.
     app.config["STREAM_API_KEY"] = (os.environ.get("STREAM_API_KEY") or "").strip()
     database_url, ephemeral = _select_database_url()
@@ -65,13 +83,17 @@ def create_app():
     app.register_blueprint(stream_bp)
     app.register_blueprint(pwa_bp)
 
+    @app.before_request
+    def _refuse_without_session_secret():
+        if app.config.get("SESSION_CONFIGURED"):
+            return None
+        return ("SESSION_SECRET is not set.", 503)
+
     app.config["DATABASE_UNAVAILABLE"] = False
     with app.app_context():
         try:
             db.create_all()
             _apply_schema_patches()
-            if not configured_secret:
-                _persist_secret_key(app)
             # Copying an empty or unreachable source must not create a local admin.
             # That account would make the database look occupied and block a later copy.
             from .source_copy import copy_source_if_needed
@@ -138,26 +160,6 @@ def _select_database_url() -> tuple[str, bool]:
     if published:
         return "sqlite://", True
     return "sqlite:///data.db", False
-
-
-def _persist_secret_key(app: Flask) -> None:
-    import secrets
-
-    from sqlalchemy.exc import IntegrityError
-
-    from .models import AppSetting
-
-    row = db.session.get(AppSetting, "secret_key")
-    if row is None:
-        row = AppSetting(key="secret_key", value=secrets.token_urlsafe(32))
-        db.session.add(row)
-        try:
-            db.session.commit()
-        except IntegrityError:
-            db.session.rollback()
-            row = db.session.get(AppSetting, "secret_key")
-    if row is not None and row.value:
-        app.config["SECRET_KEY"] = row.value
 
 
 def _apply_schema_patches():
